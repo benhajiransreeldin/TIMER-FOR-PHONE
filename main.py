@@ -69,7 +69,7 @@ def glass_card(content, *, padding=14, radius=22, alt=False, border_color=None, 
 
 
 def load_data():
-    data = {"days": [], "tasks": {}, "images": [], "tracks": [], "wallpaper": None}
+    data = {"days": [], "tasks": {}, "images": [], "tracks": [], "wallpaper": None, "language": "ar"}
     try:
         loaded = json.loads(DATA_FILE.read_text(encoding="utf-8"))
         if isinstance(loaded, dict):
@@ -81,6 +81,7 @@ def load_data():
     data.setdefault("images", [])
     data.setdefault("tracks", [])
     data.setdefault("wallpaper", None)
+    data.setdefault("language", "ar")
     return data
 
 
@@ -1311,8 +1312,10 @@ class Stickers:
         def move(e):
             max_x = (box.page.width or 400) - 50
             max_y = (box.page.height or 800) - 150
-            item["x"] = min(max_x, max(-item["size"] / 2, item["x"] + e.focal_point_delta.x))
-            item["y"] = min(max_y, max(0, item["y"] + e.focal_point_delta.y))
+            delta_x = getattr(e.focal_point_delta, "x", 0) or 0
+            delta_y = getattr(e.focal_point_delta, "y", 0) or 0
+            item["x"] = min(max_x, max(-item["size"] / 2, item["x"] + delta_x))
+            item["y"] = min(max_y, max(0, item["y"] + delta_y))
             if e.pointer_count > 1:
                 item["size"] = min(350, max(60, base.get("size", item["size"]) * e.scale))
                 image_view.width = item["size"]
@@ -1344,11 +1347,9 @@ class Stickers:
             safe_update(box)
 
         box = ft.GestureDetector(
-            content=image, left=item["x"], top=item["y"], drag_interval=8,
+            content=image, left=item["x"], top=item["y"], drag_interval=16,
             scale=1.0,
             trackpad_scroll_causes_scale=True,
-            animate_position=ft.Animation(180, ft.AnimationCurve.EASE_OUT),
-            animate_scale=ft.Animation(180, ft.AnimationCurve.EASE_OUT),
             on_enter=enter, on_exit=exit,
             on_scale_start=start, on_scale_update=move,
             on_scale_end=scale_end,
@@ -1412,7 +1413,10 @@ def main(page: ft.Page):
         )
     )
     page.padding = 0
-    page.window.width, page.window.height = 960, 900
+    platform = getattr(page, "platform", None)
+    is_mobile = bool(getattr(platform, "is_mobile", lambda: False)())
+    if not is_mobile:
+        page.window.width, page.window.height = 960, 900
 
     data = load_data()
 
@@ -1763,14 +1767,127 @@ def main(page: ft.Page):
             padding=ft.Padding.symmetric(horizontal=12, vertical=8),
         ),
     )
-    motivation_view.controls.insert(0, ft.Text("الإعدادات", size=20, weight=ft.FontWeight.BOLD, color=WHITE))
+    settings_title = ft.Text("الإعدادات", size=20, weight=ft.FontWeight.BOLD, color=WHITE)
+    stars_title = ft.Text("النجوم", size=17, weight=ft.FontWeight.W_700, color=WHITE)
+    stars_description = ft.Text("تتحكم في ظهور النجوم في الصفحة الرئيسية", size=12, color=TEXT_SECONDARY)
+    language_title = ft.Text("اللغة", size=17, weight=ft.FontWeight.W_700, color=WHITE)
+    language_description = ft.Text("تبديل واجهة التطبيق بين العربية والإنجليزية", size=12, color=TEXT_SECONDARY)
+    language_state = {"code": data.get("language", "ar")}
+    language_button = ft.FilledButton(
+        "English",
+        icon=ft.Icons.TRANSLATE,
+        style=ft.ButtonStyle(
+            bgcolor=ft.Colors.with_opacity(0.88, GLASS_CARD),
+            color=WHITE,
+            side=ft.BorderSide(1, ft.Colors.with_opacity(0.7, BORDER_GLASS)),
+            shape=ft.RoundedRectangleBorder(radius=999),
+            padding=ft.Padding.symmetric(horizontal=12, vertical=8),
+        ),
+    )
+
+    def set_language_ui(code):
+        is_ar = code == "ar"
+        settings_title.value = "الإعدادات" if is_ar else "Settings"
+        stars_title.value = "النجوم" if is_ar else "Stars"
+        stars_description.value = "تتحكم في ظهور النجوم في الصفحة الرئيسية" if is_ar else "Control stars shown on the home page"
+        language_title.value = "اللغة" if is_ar else "Language"
+        language_description.value = "تبديل واجهة التطبيق بين العربية والإنجليزية" if is_ar else "Switch the app interface between Arabic and English"
+        language_button.text = "English" if is_ar else "العربية"
+        stars_toggle.text = "إخفاء النجوم" if is_ar and stars_running["value"] else ("إظهار النجوم" if is_ar else ("Hide Stars" if stars_running["value"] else "Show Stars"))
+        page.rtl = is_ar
+        navbar = getattr(page, "navigation_bar", None)
+        if navbar is not None:
+            navbar.destinations = [
+                ft.NavigationBarDestination(icon=ft.Icons.HOME_OUTLINED, selected_icon=ft.Icons.HOME,
+                                            label="الرئيسية" if is_ar else "Home"),
+                ft.NavigationBarDestination(icon=ft.Icons.CALENDAR_MONTH_OUTLINED, selected_icon=ft.Icons.CALENDAR_MONTH,
+                                            label="التقويم" if is_ar else "Calendar"),
+                ft.NavigationBarDestination(icon=ft.Icons.MUSIC_NOTE_OUTLINED, selected_icon=ft.Icons.MUSIC_NOTE,
+                                            label="الموسيقى" if is_ar else "Music"),
+                ft.NavigationBarDestination(icon=ft.Icons.SETTINGS_OUTLINED, selected_icon=ft.Icons.SETTINGS,
+                                            label="الإعدادات" if is_ar else "Settings"),
+            ]
+        developer_title.value = "معلومات المطور" if is_ar else "Developer Information"
+        developer_description.value = "التواصل مع مطور التطبيق" if is_ar else "Contact the app developer"
+        developer_button.text = "عرض المعلومات" if is_ar else "View Details"
+        safe_update(settings_title)
+        safe_update(stars_title)
+        safe_update(stars_description)
+        safe_update(language_title)
+        safe_update(language_description)
+        safe_update(language_button)
+        safe_update(stars_toggle)
+        if navbar is not None:
+            safe_update(navbar)
+        safe_update(developer_title)
+        safe_update(developer_description)
+        safe_update(developer_button)
+        safe_update(page)
+
+    def toggle_language(e):
+        language_state["code"] = "en" if language_state["code"] == "ar" else "ar"
+        data["language"] = language_state["code"]
+        save_data(data)
+        set_language_ui(language_state["code"])
+
+    language_button.on_click = toggle_language
+
+    async def open_external_url(url):
+        await ft.UrlLauncher().launch_url(url, mode=ft.LaunchMode.EXTERNAL_APPLICATION)
+
+    async def open_developer_info(e):
+        is_ar = language_state["code"] == "ar"
+        dialog = ft.AlertDialog(
+            title=ft.Text("معلومات المطور" if is_ar else "Developer Information"),
+            content=ft.Column([
+                ft.Text("نصرالدين بن هجيرة" if is_ar else "Nasreddine Ben Hdjira"),
+                ft.Text("0796285122"),
+                ft.Text("Telegram: https://t.me/DINMANDO"),
+            ], tight=True, spacing=8),
+            actions=[
+                ft.TextButton("اتصال", on_click=lambda _: page.run_task(open_external_url, "tel:+213796285122")),
+                ft.TextButton("تيليغرام", on_click=lambda _: page.run_task(open_external_url, "https://t.me/DINMANDO")),
+                ft.TextButton("إغلاق" if is_ar else "Close", on_click=lambda _: page.pop_dialog()),
+            ],
+        )
+        page.show_dialog(dialog)
+
+    developer_title = ft.Text("معلومات المطور", size=17, weight=ft.FontWeight.W_700, color=WHITE)
+    developer_description = ft.Text("التواصل مع مطور التطبيق", size=12, color=TEXT_SECONDARY)
+    developer_button = ft.FilledButton(
+        "عرض المعلومات",
+        icon=ft.Icons.PERSON,
+        on_click=open_developer_info,
+        style=ft.ButtonStyle(
+            bgcolor=ft.Colors.with_opacity(0.88, GLASS_CARD),
+            color=WHITE,
+            side=ft.BorderSide(1, ft.Colors.with_opacity(0.7, BORDER_GLASS)),
+            shape=ft.RoundedRectangleBorder(radius=999),
+            padding=ft.Padding.symmetric(horizontal=12, vertical=8),
+        ),
+    )
+
+    motivation_view.controls.insert(0, settings_title)
     motivation_view.controls.insert(
         1,
         glass_card(
             ft.Column([
-                ft.Text("النجوم", size=17, weight=ft.FontWeight.W_700, color=WHITE),
-                ft.Text("تتحكم في ظهور النجوم في الصفحة الرئيسية", size=12, color=TEXT_SECONDARY),
+                stars_title,
+                stars_description,
                 stars_toggle,
+            ], spacing=8),
+            padding=16,
+            radius=22,
+        ),
+    )
+   
+    motivation_view.controls.insert(
+        5,
+        glass_card(
+            ft.Column([
+                developer_title,
+                developer_description,
+                developer_button,
             ], spacing=8),
             padding=16,
             radius=22,
@@ -1854,19 +1971,21 @@ def main(page: ft.Page):
                 label="الموسيقى",
             ),
             ft.NavigationBarDestination(
-                icon=ft.Icons.EMOJI_EVENTS_OUTLINED,
-                selected_icon=ft.Icons.EMOJI_EVENTS,
+                icon=ft.Icons.SETTINGS_OUTLINED,
+                selected_icon=ft.Icons.SETTINGS,
                 label="الإعدادات",
             ),
         ],
     )
+    set_language_ui(language_state["code"])
 
-    try:
-        page.window.title_bar_hidden = True
-        page.window.title_bar_buttons_hidden = True
-        page.window.update()
-    except Exception:
-        pass
+    if not is_mobile:
+        try:
+            page.window.title_bar_hidden = True
+            page.window.title_bar_buttons_hidden = True
+            page.window.update()
+        except Exception:
+            pass
 
     def minimize_window(e):
         page.window.minimized = True
@@ -1918,10 +2037,10 @@ def main(page: ft.Page):
         top=0,
     )
 
-    page.add(ft.Stack([
-        ft.SafeArea(layer, expand=True),
-        app_title_bar,
-    ], expand=True))
+    stack_controls = [ft.SafeArea(layer, expand=True)]
+    if not is_mobile:
+        stack_controls.append(app_title_bar)
+    page.add(ft.Stack(stack_controls, expand=True))
 
 
 if __name__ == "__main__":
