@@ -4,6 +4,7 @@ import calendar
 import json
 import math
 import os
+import random
 import shutil
 import struct
 import time
@@ -68,7 +69,7 @@ def glass_card(content, *, padding=14, radius=22, alt=False, border_color=None, 
 
 
 def load_data():
-    data = {"days": [], "images": [], "tracks": [], "wallpaper": None}
+    data = {"days": [], "tasks": {}, "images": [], "tracks": [], "wallpaper": None}
     try:
         loaded = json.loads(DATA_FILE.read_text(encoding="utf-8"))
         if isinstance(loaded, dict):
@@ -76,6 +77,7 @@ def load_data():
     except (OSError, ValueError):
         pass
     data.setdefault("days", [])
+    data.setdefault("tasks", {})
     data.setdefault("images", [])
     data.setdefault("tracks", [])
     data.setdefault("wallpaper", None)
@@ -268,6 +270,7 @@ class CalendarView(ft.Column):
         super().__init__(spacing=10, scroll=ft.ScrollMode.AUTO, expand=True)
         self.store = data
         self.year, self.month = date.today().year, date.today().month
+        self.selected_day = date.today().isoformat()
         self.build_month()
 
     def build_month(self):
@@ -346,7 +349,7 @@ class CalendarView(ft.Column):
                         WHITE if (today or done) else ft.Colors.with_opacity(0.35, BORDER_SUBTLE),
                     ),
                     shadow=glass_shadow(blur=12, y=3, alpha=0.35) if done else None,
-                    on_click=lambda e, k=key: self.toggle(k),
+                    on_click=lambda e, k=key: self.select_day(k),
                 ))
             grid_rows.append(ft.Row(cells, spacing=4))
 
@@ -389,7 +392,84 @@ class CalendarView(ft.Column):
             text_align=ft.TextAlign.CENTER,
         )
 
-        self.controls = [card, stats_bar, hint]
+        task_input = ft.TextField(
+            hint_text="أضف مهمة لهذا اليوم",
+            dense=True,
+            expand=True,
+            bgcolor=ft.Colors.with_opacity(0.85, GLASS_CARD_ALT),
+            border_color=ft.Colors.with_opacity(0.45, BORDER_GLASS),
+            focused_border_color=WHITE,
+            color=WHITE,
+            border_radius=14,
+        )
+
+        def add_task(e):
+            text = task_input.value.strip() if task_input.value else ""
+            if not text:
+                return
+            day_tasks = self.store["tasks"].setdefault(self.selected_day, [])
+            day_tasks.append({"text": text, "done": False})
+            save_data(self.store)
+            task_input.value = ""
+            self.build_month()
+            safe_update(self)
+
+        task_rows = []
+        for idx, task in enumerate(self.store["tasks"].get(self.selected_day, [])):
+            def toggle_task(e, task_idx=idx):
+                tasks = self.store["tasks"].get(self.selected_day, [])
+                if 0 <= task_idx < len(tasks):
+                    tasks[task_idx]["done"] = e.control.value
+                    save_data(self.store)
+
+            def remove_task(e, task_idx=idx):
+                tasks = self.store["tasks"].get(self.selected_day, [])
+                if 0 <= task_idx < len(tasks):
+                    tasks.pop(task_idx)
+                    if not tasks:
+                        self.store["tasks"].pop(self.selected_day, None)
+                    save_data(self.store)
+                    self.build_month()
+                    safe_update(self)
+
+            task_rows.append(ft.Row([
+                ft.Checkbox(
+                    value=task.get("done", False),
+                    active_color=WHITE,
+                    check_color=BLACK,
+                    on_change=toggle_task,
+                ),
+                ft.Text(
+                    task.get("text", ""),
+                    expand=True,
+                    size=13,
+                    color=TEXT_SECONDARY,
+                    style=ft.TextStyle(decoration=ft.TextDecoration.LINE_THROUGH if task.get("done") else None),
+                ),
+                ft.IconButton(ft.Icons.DELETE_OUTLINE, icon_color=TEXT_SECONDARY, tooltip="حذف المهمة", on_click=remove_task),
+            ], spacing=4))
+
+        tasks_card = glass_card(
+            ft.Column([
+                ft.Text(f"مهام {self.selected_day}", size=15, weight=ft.FontWeight.W_700, color=WHITE),
+                ft.Row([
+                    task_input,
+                    ft.IconButton(
+                        ft.Icons.ADD,
+                        icon_color=BLACK,
+                        bgcolor=WHITE,
+                        tooltip="إضافة مهمة",
+                        on_click=add_task,
+                    ),
+                ], spacing=8),
+                *task_rows,
+            ], spacing=8),
+            padding=14,
+            radius=20,
+            alt=True,
+        )
+
+        self.controls = [card, stats_bar, hint, tasks_card]
 
     def move(self, step):
         y, m = divmod(self.year * 12 + self.month - 1 + step, 12)
@@ -397,7 +477,8 @@ class CalendarView(ft.Column):
         self.build_month()
         safe_update(self)
 
-    def toggle(self, key):
+    def select_day(self, key):
+        self.selected_day = key
         days = self.store["days"]
         days.remove(key) if key in days else days.append(key)
         save_data(self.store)
@@ -407,7 +488,7 @@ class CalendarView(ft.Column):
 
 # ───────────────────────── المؤقت ─────────────────────────
 class TimerPanel(ft.Container):
-    def __init__(self, app_page):
+    def __init__(self, app_page, on_tick=None):
         super().__init__(
             bgcolor=ft.Colors.with_opacity(0.8, GLASS_CARD),
             border_radius=24,
@@ -416,6 +497,7 @@ class TimerPanel(ft.Container):
             padding=16,
         )
         self.app_page = app_page
+        self.on_tick = on_tick
         self.mode = "down"
         self.down_left = 0.0
         self.down_end = None
@@ -548,6 +630,8 @@ class TimerPanel(ft.Container):
         self.lap_btn.disabled = self.up_start is None
         self.start_btn.content = "إيقاف" if self.running else "ابدأ"
         self.start_btn.icon = ft.Icons.PAUSE if self.running else ft.Icons.PLAY_ARROW
+        if self.on_tick:
+            self.on_tick(self.clock.value)
         safe_update(self)
 
     def change_mode(self, e):
@@ -693,7 +777,9 @@ class MusicView(ft.Column):
         self.video_box = ft.Container(
             content=self._video_placeholder("شاشة عرض الفيديو — الصق رابطاً واضغط تشغيل"),
             visible=True,
-            height=180,
+            height=320,
+            width=None,
+            expand=True,
             border_radius=18,
             clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
             bgcolor="#000000",
@@ -766,6 +852,11 @@ class MusicView(ft.Column):
         self.controls = [input_card, self.video_box, player_card, self.playlist]
         self.build_list()
 
+    def resize_video(self, width, height):
+        available = (height or 840) - 430
+        self.video_box.height = max(240, min(560, available))
+        safe_update(self.video_box)
+
     def build_list(self):
         self.playlist.controls = [
             ft.Container(
@@ -782,13 +873,22 @@ class MusicView(ft.Column):
                         color=WHITE if i == self.index else SILVER,
                         weight=ft.FontWeight.W_600 if i == self.index else ft.FontWeight.NORMAL,
                     ),
-                    on_click=lambda e, i=i: self.app_page.run_task(self.play_index, i),
-                    trailing=ft.IconButton(
-                        ft.Icons.DELETE_OUTLINE,
-                        icon_color=TEXT_MUTED,
-                        icon_size=18,
-                        on_click=lambda e, i=i: self.remove(i),
-                    ),
+                    on_click=(lambda e, i=i: None) if not t.get("enabled", True) else lambda e, i=i: self.app_page.run_task(self.play_index, i),
+                    trailing=ft.Row([
+                        ft.IconButton(
+                            ft.Icons.VISIBILITY if t.get("enabled", True) else ft.Icons.VISIBILITY_OFF,
+                            icon_color=TEXT_MUTED,
+                            icon_size=18,
+                            tooltip="إخفاء/إظهار في قائمة التشغيل",
+                            on_click=lambda e, i=i: self.toggle_track(i),
+                        ),
+                        ft.IconButton(
+                            ft.Icons.DELETE_OUTLINE,
+                            icon_color=TEXT_MUTED,
+                            icon_size=18,
+                            on_click=lambda e, i=i: self.remove(i),
+                        ),
+                    ], spacing=0, tight=True),
                 ),
                 bgcolor=ft.Colors.with_opacity(0.88 if i == self.index else 0.72,
                                                GLASS_ELEVATED if i == self.index else GLASS_CARD),
@@ -798,8 +898,16 @@ class MusicView(ft.Column):
                     WHITE if i == self.index else ft.Colors.with_opacity(0.4, BORDER_SUBTLE),
                 ),
                 shadow=glass_shadow(blur=16, y=5, alpha=0.45) if i == self.index else None,
+                opacity=1.0 if t.get("enabled", True) else 0.48,
             ) for i, t in enumerate(self.store["tracks"])
         ]
+
+    def toggle_track(self, i):
+        track = self.store["tracks"][i]
+        track["enabled"] = not track.get("enabled", True)
+        save_data(self.store)
+        self.build_list()
+        safe_update(self)
 
     def toggle_bg_mode(self, e):
         self.background_mode = bool(e.control.value)
@@ -898,14 +1006,16 @@ class MusicView(ft.Column):
             split = bool(video_src and audio_src and str(audio_src) != str(video_src))
             audio_ready, video_ready = asyncio.Event(), asyncio.Event()
             error = None
+            youtube_url = "youtu" in (self.url.value or "").lower()
+            youtu_prelude = youtube_url and bool(video_src)
 
             if video_src:
                 self.video_control = fv.Video(
                     playlist=[fv.VideoMedia(video_src, http_headers=headers)],
-                    autoplay=not split,  # في الحالة المنفصلة نبدأ الاثنين معاً
-                    muted=split,
-                    volume=0 if split else 100,
-                    fit=ft.BoxFit.CONTAIN,
+                    autoplay=(not split and not youtu_prelude),
+                    muted=split or youtu_prelude,
+                    volume=0 if split else (0 if youtu_prelude else 100),
+                    fit=ft.BoxFit.COVER,
                     expand=True,
                     # أزرار المشغل الداخلية تفصل الصوت عن الصورة، فنخفيها
                     **({"controls": None} if split else {}),
@@ -935,14 +1045,38 @@ class MusicView(ft.Column):
             if session != self.session:
                 return
 
-            if self.audio is not None:
+            if youtu_prelude:
+                try:
+                    await asyncio.wait_for(self.video_control.play(), timeout=15)
+                    await asyncio.sleep(5)
+                    if session != self.session:
+                        return
+                    await self.video_control.seek(0)
+                    self.video_control.muted = False
+                    self.video_control.volume = 100
+                    safe_update(self.video_control)
+                    await self.video_control.play()
+                except Exception as ex:
+                    error = str(ex) or type(ex).__name__
+                    print("youtube prelude failed:", repr(ex))
+
+            if self.audio is not None and not youtu_prelude:
                 try:
                     await asyncio.wait_for(self.audio.play(), timeout=15)
                     self._audio_started = True
                 except Exception as ex:
                     error = str(ex) or type(ex).__name__
                     print("audio play failed:", repr(ex))
-            if split:
+            elif split and youtu_prelude:
+                try:
+                    await asyncio.wait_for(self.audio.play(), timeout=15)
+                    self._audio_started = True
+                    await self.video_control.seek(0)
+                    await self.video_control.play()
+                except Exception as ex:
+                    error = str(ex) or type(ex).__name__
+                    print("split youtube play failed:", repr(ex))
+            if split and not youtu_prelude:
                 try:
                     await self.video_control.play()
                 except Exception as ex:
@@ -1004,7 +1138,7 @@ class MusicView(ft.Column):
         for f in files or []:
             if f.path:
                 self.store["tracks"].append(
-                    {"name": f.name, "path": import_file(f, "music")})
+                    {"name": f.name, "path": import_file(f, "music"), "enabled": True})
         save_data(self.store)
         self.build_list()
         safe_update(self)
@@ -1102,33 +1236,68 @@ class MusicView(ft.Column):
 
 # ───────────────────── الصور التحفيزية ─────────────────────
 class Stickers:
-    """صور فوق البرنامج: اسحب للتحريك، بإصبعين للتكبير، ضغطة مطولة للحذف."""
+    """صور فوق البرنامج: اسحب للتحريك، تكبر بإصبعين أو عجلة الماوس، ضغطة مطولة للحذف."""
 
-    def __init__(self, data, layer, on_change=None):
+    def __init__(self, data, layer, page, on_change=None):
         self.store, self.layer = data, layer
         self.on_change = on_change
         self.base_count = len(layer.controls)
         self.locked = False
+        self.page = page
+        self.float_boxes = {}
+        self.float_task_started = False
+        self.selected_item = None
         self.render()
 
+    def resize_item(self, item, amount):
+        item["size"] = min(350, max(60, item["size"] + amount))
+        box = next((b for b, stored in self.float_boxes.values() if stored is item), None)
+        if box:
+            box.content.content.width = item["size"]
+            safe_update(box)
+        save_data(self.store)
+
     def render(self):
+        overlays = [c for c in self.layer.controls if getattr(c, "_stars_overlay", False)]
         del self.layer.controls[self.base_count:]
+        self.float_boxes.clear()
         for item in self.store["images"]:
             self.layer.controls.append(self.make(item))
+        for overlay in overlays:
+            self.layer.controls.append(overlay)
+        if not self.float_task_started:
+            self.float_task_started = True
+            self.page.run_task(self.float_loop)
+
+    async def float_loop(self):
+        phase = 0.0
+        while True:
+            await asyncio.sleep(1.2)
+            if not self.locked:
+                phase += 0.95
+                for item_id, (box, item) in list(self.float_boxes.items()):
+                    if getattr(box, "_dragging", False):
+                        continue
+                    offset = 3.5 * math.sin(phase + (item["x"] + item["y"]) * 0.015)
+                    box.top = item["y"] + offset
+                    safe_update(box)
 
     def make(self, item):
+        image_view = ft.Image(
+            src=item["path"],
+            width=item["size"],
+            fit=ft.BoxFit.CONTAIN,
+            error_content=ft.Icon(ft.Icons.BROKEN_IMAGE, color=TEXT_MUTED),
+        )
         image = ft.Container(
-            content=ft.Image(
-                src=item["path"],
-                width=item["size"],
-                fit=ft.BoxFit.CONTAIN,
-                error_content=ft.Icon(ft.Icons.BROKEN_IMAGE, color=TEXT_MUTED),
-            ),
+            content=image_view,
             border_radius=16,
             clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
             border=ft.Border.all(1, ft.Colors.with_opacity(0.45, BORDER_GLASS)),
             shadow=glass_shadow(blur=22, y=8, alpha=0.65),
         )
+        if not item.get("visible", True):
+            return ft.TransparentPointer(content=ft.Container(), left=item["x"], top=item["y"], visible=False)
         if self.locked:
             return ft.TransparentPointer(content=image, left=item["x"], top=item["y"])
 
@@ -1136,6 +1305,8 @@ class Stickers:
 
         def start(e):
             base["size"] = item["size"]
+            box._dragging = True
+            box.scale = 1.08
 
         def move(e):
             max_x = (box.page.width or 400) - 50
@@ -1144,17 +1315,46 @@ class Stickers:
             item["y"] = min(max_y, max(0, item["y"] + e.focal_point_delta.y))
             if e.pointer_count > 1:
                 item["size"] = min(350, max(60, base.get("size", item["size"]) * e.scale))
-                image.content.width = item["size"]
+                image_view.width = item["size"]
             box.left, box.top = item["x"], item["y"]
             safe_update(box)
+
+        def enter(e):
+            self.selected_item = item
+            box.scale = 1.08
+            safe_update(box)
+
+        def exit(e):
+            if not getattr(box, "_dragging", False):
+                box.scale = 1.0
+                safe_update(box)
+
+        def wheel_resize(e):
+            delta = getattr(e.scroll_delta, "y", 0)
+            if delta:
+                self.resize_item(item, 10 if delta < 0 else -10)
 
         def delete(e):
             self.remove_at(self.store["images"].index(item))
 
+        def scale_end(e):
+            box._dragging = False
+            box.scale = 1.0
+            save_data(self.store)
+            safe_update(box)
+
         box = ft.GestureDetector(
-            content=image, left=item["x"], top=item["y"], drag_interval=16,
+            content=image, left=item["x"], top=item["y"], drag_interval=8,
+            scale=1.0,
+            trackpad_scroll_causes_scale=True,
+            animate_position=ft.Animation(180, ft.AnimationCurve.EASE_OUT),
+            animate_scale=ft.Animation(180, ft.AnimationCurve.EASE_OUT),
+            on_enter=enter, on_exit=exit,
             on_scale_start=start, on_scale_update=move,
-            on_scale_end=lambda e: save_data(self.store), on_long_press=delete)
+            on_scale_end=scale_end,
+            on_scroll=wheel_resize,
+            on_long_press=delete)
+        self.float_boxes[item.get("id", id(item))] = (box, item)
         return box
 
     def remove_at(self, idx):
@@ -1181,6 +1381,7 @@ class Stickers:
                     "x": 20 + 30 * n,
                     "y": 40 + 30 * n,
                     "size": 130,
+                    "visible": True,
                 })
                 added = True
         if added:
@@ -1211,7 +1412,7 @@ def main(page: ft.Page):
         )
     )
     page.padding = 0
-    page.window.width, page.window.height = 410, 840
+    page.window.width, page.window.height = 960, 900
 
     data = load_data()
 
@@ -1219,26 +1420,121 @@ def main(page: ft.Page):
     wallpaper_img = ft.Image(
         src=data["wallpaper"] or "",
         fit=ft.BoxFit.COVER,
+        width=page.width or 960,
+        height=page.height or 900,
         visible=bool(data["wallpaper"]),
         error_content=ft.Container(bgcolor=BG_COLOR),
     )
     wallpaper_scrim = ft.Container(
         bgcolor=ft.Colors.with_opacity(0.68 if data["wallpaper"] else 0.0, BG_COLOR),
+        expand=True,
     )
     bg_layer = ft.Stack(
         [wallpaper_img, wallpaper_scrim],
-        left=0, top=0, right=0, bottom=0,
+        expand=True,
     )
 
     calendar_view = CalendarView(data)
     music_view = MusicView(page, data)
-    timer = TimerPanel(page)
+    music_view.resize_video(page.width or 960, page.height or 900)
+
+    def handle_resize(e):
+        width = page.width or 960
+        height = page.height or 900
+        wallpaper_img.width = width
+        wallpaper_img.height = height
+        music_view.resize_video(width, height)
+        safe_update(wallpaper_img)
+
+    page.on_resize = handle_resize
+
+    home_timer_text = ft.Text(
+        "00:00",
+        size=15,
+        weight=ft.FontWeight.BOLD,
+        color=WHITE,
+        rtl=False,
+    )
+    home_music_icon = ft.Icon(ft.Icons.PLAY_ARROW, color=BLACK, size=22)
+
+    def toggle_home_music(e):
+        page.run_task(music_view.toggle, e)
+
+    home_music_button = ft.Container(
+        ft.IconButton(
+            icon=home_music_icon,
+            on_click=toggle_home_music,
+            icon_color=BLACK,
+            width=46,
+            height=46,
+        ),
+        bgcolor=WHITE,
+        border_radius=999,
+        border=ft.Border.all(1, ft.Colors.with_opacity(0.7, WHITE)),
+        shadow=glass_shadow(blur=16, y=5, alpha=0.45),
+    )
+
+    def update_home_timer(value):
+        home_timer_text.value = value
+        safe_update(home_timer_text)
+
+    timer = TimerPanel(page, on_tick=update_home_timer)
+    timer.animate_offset = ft.Animation(1600, ft.AnimationCurve.EASE_IN_OUT)
+    calendar_float = ft.Container(
+        calendar_view,
+        animate_offset=ft.Animation(1800, ft.AnimationCurve.EASE_IN_OUT),
+    )
+
+    home_bottom_row = ft.Row(
+        [
+            ft.Container(
+                ft.Row(
+                    [
+                        ft.Icon(ft.Icons.TIMER_OUTLINED, color=TEXT_SECONDARY, size=18),
+                        home_timer_text,
+                    ],
+                    spacing=7,
+                    alignment=ft.MainAxisAlignment.CENTER,
+                ),
+                bgcolor=ft.Colors.with_opacity(0.78, GLASS_CARD),
+                border=ft.Border.all(1, ft.Colors.with_opacity(0.55, BORDER_GLASS)),
+                border_radius=999,
+                padding=ft.Padding.symmetric(horizontal=14, vertical=8),
+            ),
+            home_music_button,
+        ],
+        alignment=ft.MainAxisAlignment.CENTER,
+        spacing=10,
+    )
+
+    home_view = ft.Stack(
+        [
+            ft.Container(expand=True),
+            ft.Container(
+                home_bottom_row,
+                left=0,
+                right=0,
+                bottom=12,
+            ),
+        ],
+        expand=True,
+    )
+
+    original_music_set_playing = music_view.set_playing
+
+    def set_home_music_state(value):
+        original_music_set_playing(value)
+        home_music_icon.icon = ft.Icons.PAUSE if value else ft.Icons.PLAY_ARROW
+        safe_update(home_music_icon)
+
+    music_view.set_playing = set_home_music_state
 
     # ربط دورة حياة التطبيق للتحكم بالتشغيل في الخلفية وعند قفل الشاشة
     page.on_app_lifecycle_state_change = lambda e: music_view.handle_app_lifecycle(e.state)
 
     pages_stack = ft.Stack(expand=True)
     top = ft.Container(pages_stack, expand=True)
+    timer.visible = True
     main_column = ft.Column([top, timer], spacing=12)
     base = ft.Container(main_column, padding=14, left=0, top=0, right=0, bottom=0)
     layer = ft.Stack([bg_layer, base], expand=True)
@@ -1292,6 +1588,12 @@ def main(page: ft.Page):
                                 overflow=ft.TextOverflow.ELLIPSIS,
                             ),
                             ft.IconButton(
+                                ft.Icons.VISIBILITY if item.get("visible", True) else ft.Icons.VISIBILITY_OFF,
+                                icon_color=WHITE,
+                                tooltip="إخفاء/إظهار الصورة",
+                                on_click=lambda e, i=idx: toggle_image_visibility(i),
+                            ),
+                            ft.IconButton(
                                 ft.Icons.DELETE_OUTLINE,
                                 icon_color=WHITE,
                                 tooltip="إزالة الصورة",
@@ -1307,7 +1609,16 @@ def main(page: ft.Page):
         gallery_column.controls = rows
         safe_update(motivation_view)
 
-    stickers = Stickers(data, layer, on_change=refresh_motivation_lists)
+    def toggle_image_visibility(idx):
+        if not (0 <= idx < len(data["images"])):
+            return
+        item = data["images"][idx]
+        item["visible"] = not item.get("visible", True)
+        save_data(data)
+        stickers.render()
+        refresh_motivation_lists(update_bg=False)
+
+    stickers = Stickers(data, layer, page, on_change=refresh_motivation_lists)
 
     async def pick_wallpaper(e):
         files = await ft.FilePicker().pick_files(
@@ -1406,25 +1717,132 @@ def main(page: ft.Page):
     ], spacing=12, scroll=ft.ScrollMode.AUTO, expand=True)
 
     refresh_motivation_lists(update_bg=False)
-    views = [calendar_view, music_view, motivation_view]
+
+    # نجوم متساقطة في الهوم وفوق الصور العائمة على طبقة التطبيق.
+    star_controls = []
+    for i in range(18):
+        star = ft.Container(
+            content=ft.Icon(
+                ft.Icons.STAR_ROUNDED,
+                color=ft.Colors.with_opacity(random.uniform(0.45, 0.95), WHITE),
+                size=random.randint(10, 19),
+            ),
+            width=22,
+            height=22,
+            alignment=ft.Alignment.CENTER,
+        )
+        star_controls.append(ft.TransparentPointer(
+            content=star,
+            left=random.uniform(10, 350),
+            top=random.uniform(-80, 780),
+        ))
+
+    stars_layer = ft.Stack(star_controls, expand=True)
+    stars_wrapper = ft.TransparentPointer(content=stars_layer)
+    stars_wrapper._stars_overlay = True
+    layer.controls.append(stars_wrapper)
+    stars_running = {"value": True}
+
+    def toggle_stars(e):
+        stars_running["value"] = not stars_running["value"]
+        e.control.content = "إظهار النجوم" if not stars_running["value"] else "إخفاء النجوم"
+        e.control.icon = ft.Icons.VISIBILITY if not stars_running["value"] else ft.Icons.VISIBILITY_OFF
+        stars_wrapper.visible = stars_running["value"] and getattr(page.navigation_bar, "selected_index", 0) == 0
+        safe_update(e.control)
+        safe_update(stars_wrapper)
+
+    stars_toggle = ft.FilledButton(
+        "إخفاء النجوم",
+        icon=ft.Icons.VISIBILITY_OFF,
+        on_click=toggle_stars,
+        style=ft.ButtonStyle(
+            bgcolor=ft.Colors.with_opacity(0.88, GLASS_CARD),
+            color=WHITE,
+            side=ft.BorderSide(1, ft.Colors.with_opacity(0.7, BORDER_GLASS)),
+            shape=ft.RoundedRectangleBorder(radius=999),
+            padding=ft.Padding.symmetric(horizontal=12, vertical=8),
+        ),
+    )
+    motivation_view.controls.insert(0, ft.Text("الإعدادات", size=20, weight=ft.FontWeight.BOLD, color=WHITE))
+    motivation_view.controls.insert(
+        1,
+        glass_card(
+            ft.Column([
+                ft.Text("النجوم", size=17, weight=ft.FontWeight.W_700, color=WHITE),
+                ft.Text("تتحكم في ظهور النجوم في الصفحة الرئيسية", size=12, color=TEXT_SECONDARY),
+                stars_toggle,
+            ], spacing=8),
+            padding=16,
+            radius=22,
+        ),
+    )
+
+    async def falling_stars_loop():
+        speeds = [random.uniform(1.2, 3.2) for _ in star_controls]
+        drifts = [random.uniform(-0.35, 0.35) for _ in star_controls]
+        while True:
+            await asyncio.sleep(0.035)
+            if not stars_running["value"] or getattr(page.navigation_bar, "selected_index", 0) != 0:
+                continue
+            page_height = page.height or 840
+            page_width = page.width or 410
+            for i, star in enumerate(star_controls):
+                star.top = (star.top or 0) + speeds[i]
+                star.left = (star.left or 0) + drifts[i]
+                if star.top > page_height:
+                    star.top = random.uniform(-120, -20)
+                    star.left = random.uniform(10, max(20, page_width - 30))
+                elif star.left < 0 or star.left > page_width:
+                    star.left = random.uniform(10, max(20, page_width - 30))
+                safe_update(star)
+
+    page.run_task(falling_stars_loop)
+
+    views = [home_view, calendar_float, music_view, motivation_view]
+
+    async def float_calendar_and_timer_loop():
+        phase = 0.0
+        while True:
+            await asyncio.sleep(0.12)
+            phase += 0.035
+            lift = math.sin(phase) * 0.1
+            calendar_float.offset = ft.Offset(0, lift)
+            timer.offset = ft.Offset(0, lift * 0.6)
+            safe_update(calendar_float)
+            safe_update(timer)
+
+    page.run_task(float_calendar_and_timer_loop)
 
     # الصفحة غير المختارة تُزاح خارج الشاشة بدل حذفها، فيبقى الفيديو يعمل
     pages_stack.controls = [
         ft.Container(view, left=0, top=0, right=0, bottom=0,
-                     offset=ft.Offset(0 if i == 0 else 3, 0))
+                     offset=ft.Offset(0 if i == 0 else 3, 0),
+                     opacity=1 if i == 0 else 0,
+                     animate_offset=ft.Animation(320, ft.AnimationCurve.EASE_OUT_CUBIC),
+                     animate_opacity=ft.Animation(220, ft.AnimationCurve.EASE_IN_OUT))
         for i, view in enumerate(views)
     ]
 
     def navigate(e):
         for i, holder in enumerate(pages_stack.controls):
             holder.offset = ft.Offset(0 if i == e.control.selected_index else 3, 0)
+            holder.opacity = 1 if i == e.control.selected_index else 0
+        stars_wrapper.visible = e.control.selected_index == 0 and stars_running["value"]
+        timer.visible = e.control.selected_index == 0
         safe_update(pages_stack)
+        safe_update(stars_wrapper)
+        safe_update(timer)
 
     page.navigation_bar = ft.NavigationBar(
         bgcolor=ft.Colors.with_opacity(0.92, NAV_GLASS),
         indicator_color=GLASS_ELEVATED,
         on_change=navigate,
         destinations=[
+            ft.NavigationBarDestination(
+                icon=ft.Icons.HOME_OUTLINED,
+                selected_icon=ft.Icons.HOME,
+                label="الرئيسية",
+            ),
             ft.NavigationBarDestination(
                 icon=ft.Icons.CALENDAR_MONTH_OUTLINED,
                 selected_icon=ft.Icons.CALENDAR_MONTH,
@@ -1438,11 +1856,72 @@ def main(page: ft.Page):
             ft.NavigationBarDestination(
                 icon=ft.Icons.EMOJI_EVENTS_OUTLINED,
                 selected_icon=ft.Icons.EMOJI_EVENTS,
-                label="التحفيز",
+                label="الإعدادات",
             ),
         ],
     )
-    page.add(ft.SafeArea(layer, expand=True))
+
+    try:
+        page.window.title_bar_hidden = True
+        page.window.title_bar_buttons_hidden = True
+        page.window.update()
+    except Exception:
+        pass
+
+    def minimize_window(e):
+        page.window.minimized = True
+        page.window.update()
+
+    def toggle_maximize_window(e):
+        page.window.maximized = not page.window.maximized
+        page.window.update()
+
+    def close_window(e):
+        page.run_task(page.window.close)
+
+    def start_window_drag(e):
+        page.run_task(page.window.start_dragging)
+
+    app_title_bar = ft.Container(
+        ft.GestureDetector(
+            content=ft.Row([
+                ft.Text("مدربي", size=14, weight=ft.FontWeight.BOLD, color=WHITE),
+                ft.Row([
+                    ft.IconButton(ft.Icons.REMOVE,
+    icon_size=18,
+    icon_color="#BFBFBF",
+    tooltip="تصغير",
+    on_click=minimize_window,
+    width=36,
+    height=36,),
+                    ft.IconButton(ft.Icons.CROP_SQUARE,icon_size=18, icon_color=SILVER, tooltip="تكبير النافذة", on_click=toggle_maximize_window),
+                    ft.IconButton(
+    ft.Icons.CLOSE,
+    icon_size=18,
+    icon_color="#FFFFFF",
+    hover_color=ft.Colors.with_opacity(0.20, "#FF0000"),
+    tooltip="إغلاق",
+    on_click=close_window,
+),
+                ], spacing=2),
+            ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+            on_pan_start=start_window_drag,
+        ),
+        bgcolor=ft.Colors.TRANSPARENT,
+        opacity=1,
+        height=30,
+        padding=ft.Padding.symmetric(horizontal=10),
+        border=None,
+        shadow=None,
+        left=0,
+        right=0,
+        top=0,
+    )
+
+    page.add(ft.Stack([
+        ft.SafeArea(layer, expand=True),
+        app_title_bar,
+    ], expand=True))
 
 
 if __name__ == "__main__":
